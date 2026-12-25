@@ -21,7 +21,7 @@ Four relational tables designed to mirror how real e-commerce data lives in a da
 
 | Table | Rows | Type | Description |
 |---|---|---|---|
-| Orders | ~7,900 | Fact | Transactional data — sales, profit, quantity, shipping, payment |
+| Orders | 7,960 (after cleaning) | Fact | Transactional data — sales, profit, quantity, shipping, payment |
 | Customers | 2,000 | Dimension | Customer demographics — city, state, segment |
 | Products | 28 | Dimension | Product catalogue — category, price, cost, margin |
 | Dates | 730 | Dimension | Full date table for time intelligence |
@@ -40,7 +40,7 @@ Each table was validated and cleaned inside Power Query Editor before loading:
 
 | Table | Action Taken |
 |---|---|
-| Orders | Replaced null Payment_Method with "Unknown", removed duplicates, removed negative profit rows |
+| Orders | Replaced null Payment_Method with "Unknown", removed duplicates, kept loss-making orders for profit analysis |
 | Customers | Validated — clean, Join_Date confirmed as Date type |
 | Products | Added custom column `Profit_Margin_Pct = (Unit_Price - Unit_Cost) / Unit_Price * 100` |
 | Dates | Validated — 730 consecutive dates, no gaps, marked as official Date Table |
@@ -75,7 +75,7 @@ Dimension tables filter the Fact table — not the other way around. This preven
 
 ## Phase 3 — DAX Measures
 
-All measures written using best practices — DIVIDE for safe division, VAR/RETURN for readability, ISINSCOPE for correct total row handling.
+All measures written using best practices — DIVIDE for safe division, HASONEVALUE so year comparisons show only when one year is selected.
 
 ### Base Measures
 ```dax
@@ -88,6 +88,10 @@ Total Orders = DISTINCTCOUNT(Orders[Order_ID])
 AOV = DIVIDE([Total Revenue], [Total Orders], 0)
 
 Profit Margin % = DIVIDE([Total Profit], [Total Revenue], 0) * 100
+
+Loss Orders = CALCULATE([Total Orders], Orders[Profit] < 0)
+
+Loss Amount = CALCULATE([Total Profit], Orders[Profit] < 0)
 ```
 
 ### CALCULATE Measures
@@ -98,11 +102,8 @@ CALCULATE([Total Revenue], Products[Category] = "Electronics")
 Delivered Revenue = 
 CALCULATE([Total Revenue], Orders[Order_Status] = "Delivered")
 
-Revenue 2023 = 
-CALCULATE([Total Revenue], Dates[Year] = 2023)
-
 Revenue % of Total = 
-DIVIDE([Total Revenue], CALCULATE([Total Revenue], ALL(Products)), 0) * 100
+DIVIDE([Total Revenue], CALCULATE([Total Revenue], ALL(Products)), 0)
 ```
 
 ### Time Intelligence Measures
@@ -110,20 +111,21 @@ DIVIDE([Total Revenue], CALCULATE([Total Revenue], ALL(Products)), 0) * 100
 Revenue LY = 
 CALCULATE([Total Revenue], SAMEPERIODLASTYEAR(Dates[Date]))
 
-YoY Growth % = 
-VAR CurrentY = [Total Revenue]
-VAR LastYear = [Revenue LY]
-VAR Growth   = DIVIDE(CurrentY - LastYear, LastYear, 0) * 100
-RETURN IF(ISINSCOPE(Dates[Year]), Growth, BLANK())
+Revenue Change =
+IF(
+    HASONEVALUE(Dates[Year]) && NOT ISBLANK([Revenue LY]),
+    [Total Revenue] - [Revenue LY]
+)
+
+YoY Change % =
+IF(
+    HASONEVALUE(Dates[Year]),
+    DIVIDE([Revenue Change], [Revenue LY])
+)
 ```
 
 ### Operations Measures
 ```dax
-Return Rate % = 
-DIVIDE(
-    CALCULATE([Total Orders], Orders[Order_Status] = "Returned"),
-    [Total Orders], 0) * 100
-
 Delivery Rate % = 
 DIVIDE(
     CALCULATE([Total Orders], Orders[Order_Status] = "Delivered"),
@@ -134,27 +136,27 @@ DIVIDE(
 
 ## Phase 4 — Dashboard
 
-Seven business problems solved, each driving a specific visualisation:
+Six business problems solved, each driving a specific visualisation:
 
 ### Business Problem 1 — Revenue vs Profitability
 **Question:** Which categories drive revenue vs actually make profit?
 **Visual:** Line and Stacked Column Chart (combo)
-**Finding:** Electronics = 82% of revenue but lowest margin (15.7%). Books = highest margin (51.6%) but negligible volume.
+**Finding:** Electronics = 83% of revenue but lowest margin (13.3%), and 94% of all losses. Books = highest margin (50.8%) but very low volume.
 
 ### Business Problem 2 — Growth Trend
 **Question:** Are we growing compared to last year month by month?
 **Visual:** Dual Line Chart (2022 vs 2023)
-**Finding:** 2023 started stronger but H2 weakness dragged full year to -2.33% YoY decline.
+**Finding:** Revenue fell 1.8% in 2023, mainly because of drops in April, June and July.
 
 ### Business Problem 3 — Customer Segments
 **Question:** Which segment is most valuable?
 **Visual:** Donut Chart + AOV Card (cross-filtered)
-**Finding:** Retail = 54% of revenue. Premium = highest AOV at ₹26.98K. Marketing should prioritise Premium acquisition.
+**Finding:** Retail = 54% of revenue. AOV is similar across segments (₹28.3K–29.2K).
 
 ### Business Problem 4 — Order Fulfilment
 **Question:** How healthy is our delivery vs returns vs cancellations?
 **Visual:** 100% Stacked Bar Chart by Category
-**Finding:** ~82% delivery rate consistent across all categories — systemic issue, not category-specific.
+**Finding:** Delivery rates are similar across all categories (about 82–83%).
 
 ### Business Problem 5 — Payment Methods
 **Question:** Which payment method is most popular and which drives highest spend?
@@ -164,23 +166,23 @@ Seven business problems solved, each driving a specific visualisation:
 ### Business Problem 6 — Shipping Analysis
 **Question:** Does faster shipping lead to better outcomes?
 **Visual:** Donut + Bar + 100% Stacked Bar
-**Finding:** Same Day = highest AOV + highest delivery rate (92%). Standard = most popular but worst delivery rate.
+**Finding:** Standard is the most used (59%). Delivery rates are close across modes (82–83%), so faster shipping shows no clear advantage.
 
 ---
 
 ## Key Business Insights
 
-1. **Electronics dependency risk** — 82% revenue concentration in one category. Fashion and Sports offer 2.5x better margins at lower volume — scaling these reduces business risk.
+1. **Electronics dependency risk** — 83% of revenue at a 13.3% margin. Fashion, Sports and Books earn roughly 3x that margin, at much lower volume.
 
-2. **2023 H2 weakness** — Revenue declined -2.33% YoY driven by a sharp June-July dip. H1 2023 was actually stronger than H1 2022 — the problem is seasonal, not structural.
+2. **Losses are concentrated** — Loss-making orders cost about ₹1.30M, and Electronics accounts for 94% of it.
 
-3. **Premium segment underutilised** — Only 14% of revenue but highest AOV. Targeted Premium acquisition campaigns could significantly improve revenue quality.
+3. **2023 decline** — Revenue fell 1.8%. April, June and July were the main drops. The cause needs further analysis.
 
-4. **Fulfilment consistency** — ~82% delivery rate across all categories suggests a systemic logistics issue rather than product-specific problem. Single operational fix could improve all categories simultaneously.
+4. **Premium segment is small** — 14% of revenue, with AOV similar to other segments.
 
-5. **COD = high value customers** — Counterintuitive finding: COD users have the highest AOV. Improving COD experience (faster delivery, easier returns) could unlock significant revenue.
+5. **COD order value** — COD has the highest AOV (₹31.4K), though it is used in only about 10% of orders.
 
-6. **Speed = quality** — Same Day shipping has 92% delivery success vs Standard's lower rate. Investment in faster fulfilment infrastructure pays dividends in both customer satisfaction and revenue.
+6. **Fulfilment** — Delivery rates are about 82–83% across all categories and shipping modes.
 
 ---
 
@@ -203,10 +205,9 @@ Seven business problems solved, each driving a specific visualisation:
 - Basic aggregations (SUM, DISTINCTCOUNT)
 - Safe division (DIVIDE)
 - Conditional filtering (CALCULATE)
-- Context modification (ALL, ALLEXCEPT)
-- Time intelligence (SAMEPERIODLASTYEAR, TOTALYTD, DATEADD)
-- Variable pattern (VAR / RETURN)
-- Scope detection (ISINSCOPE)
+- Context modification (ALL)
+- Time intelligence (SAMEPERIODLASTYEAR)
+- Selection checks (HASONEVALUE)
 - Percentage of total pattern
 
 ---
